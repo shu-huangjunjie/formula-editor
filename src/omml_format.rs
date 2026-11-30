@@ -491,8 +491,12 @@ fn format_math_inner(
 ) -> Result<String, String> {
     let clean_font = font.map(str::trim).filter(|s| !s.is_empty());
     let half_pts = validate_font_size(font_size)?;
-    let doc = Document::parse(omml_xml).map_err(|e| format!("OMML 解析失败：{e}"))?;
-    let root = doc.root_element();
+    let wrapped = crate::omml_to_latex::wrap_omml_namespaces(omml_xml);
+    let doc = Document::parse(&wrapped).map_err(|e| format!("OMML 解析失败：{e}"))?;
+    let root = doc
+        .root_element()
+        .first_element_child()
+        .ok_or_else(|| "OMML 片段为空。".to_string())?;
 
     let times_style = clean_font.map(|f| f.eq_ignore_ascii_case(PRIMARY)).unwrap_or(false);
     let ordinary = clean_font.map(|f| times_style || !is_math_font(f)).unwrap_or(false);

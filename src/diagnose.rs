@@ -18,7 +18,9 @@ static RE_A_SZ: Lazy<Regex> = Lazy::new(|| Regex::new(r#"<a:rPr\b[^>]*\bsz="(\d+
 static RE_OLE_EQ: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)Equation\.DSMT|Equation\.3|MathType"#).unwrap());
 static RE_REF_FLD: Lazy<Regex> = Lazy::new(|| Regex::new(r#"REF\s+([A-Za-z_][A-Za-z0-9_]*)"#).unwrap());
 static RE_BM_NAME: Lazy<Regex> = Lazy::new(|| Regex::new(r#"<w:bookmarkStart\b[^>]*w:name="([^"]+)""#).unwrap());
-static RE_SEQ_EQ: Lazy<Regex> = Lazy::new(|| Regex::new(r#"w:instr="([^"]*\bSEQ\s+Equation\b[^"]*)""#).unwrap());
+static RE_SEQ_EQ: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?:w:instr="([^"]*\bSEQ\s+Equation\b[^"]*)"|<w:instrText\b[^>]*>([^<]*\bSEQ\s+Equation\b[^<]*)</w:instrText>)"#).unwrap()
+});
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiagnosticIssue {
@@ -117,7 +119,8 @@ pub fn diagnose_file(
                 ref_targets.push(c[1].to_string());
             }
             for c in RE_SEQ_EQ.captures_iter(&xml) {
-                if !c[1].contains("\\h") {
+                let instr = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
+                if !instr.contains("\\h") {
                     numbered_count += 1;
                 }
             }

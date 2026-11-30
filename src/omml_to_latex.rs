@@ -4,16 +4,27 @@ use roxmltree::{Document, Node};
 
 const SPACE_DELIMS: &[&str] = &["", "\u{2009}", "\u{205f}", "\u{200a}"];
 
+pub fn wrap_omml_namespaces(fragment: &str) -> String {
+    format!(
+        r#"<root xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:w16="http://schemas.microsoft.com/office/word/2018/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">{fragment}</root>"#
+    )
+}
+
 pub fn omml_to_latex(omml_xml: &str) -> Result<String, String> {
-    let doc = Document::parse(omml_xml).map_err(|e| format!("OMML XML 解析失败：{e}"))?;
-    let root = doc.root_element();
+    let wrapped = wrap_omml_namespaces(omml_xml);
+    let doc = Document::parse(&wrapped).map_err(|e| format!("OMML XML 解析失败：{e}"))?;
+    let root = doc
+        .root_element()
+        .first_element_child()
+        .ok_or_else(|| "OMML 片段为空。".to_string())?;
     let mut out = String::new();
     convert_children(root, &mut out);
     Ok(clean_latex(&out))
 }
 
 pub fn omml_plain_text(omml_xml: &str) -> String {
-    let Ok(doc) = Document::parse(omml_xml) else {
+    let wrapped = wrap_omml_namespaces(omml_xml);
+    let Ok(doc) = Document::parse(&wrapped) else {
         return String::new();
     };
     let mut s = String::new();
