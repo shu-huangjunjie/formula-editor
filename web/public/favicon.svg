@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#132033"/>
+  <rect x="12" y="51" width="40" height="5" rx="2.5" fill="#2563eb"/>
+  <text x="32" y="42" text-anchor="middle" fill="#ffffff" font-family="Cambria, Georgia, serif" font-weight="700" font-size="38">&#x2211;</text>
+</svg>

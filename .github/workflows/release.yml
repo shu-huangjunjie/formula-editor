@@ -1,0 +1,110 @@
+name: Release Formula Editor
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.2.0; defaults to v<pyproject.toml version>)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build, Test & Publish Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify version consistency across manifests
+        shell: pwsh
+        run: |
+          $pyproj = (Get-Content pyproject.toml -Raw)
+          if ($pyproj -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Missing version in pyproject.toml' }
+          $ver = $Matches[1]
+          $init = (Get-Content formula_editor/__init__.py -Raw)
+          if ($init -notmatch '__version__\s*=\s*"([^"]+)"' -or $Matches[1] -ne $ver) {
+            throw "Version mismatch between pyproject.toml ($ver) and formula_editor/__init__.py"
+          }
+          $webVer = (Get-Content web/package.json -Raw | ConvertFrom-Json).version
+          if ($webVer -ne $ver) {
+            throw "Version mismatch between pyproject.toml ($ver) and web/package.json ($webVer)"
+          }
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$ver") {
+            throw "Tag (${{ github.ref_name }}) must match v$ver. Run scripts/release-tag.ps1."
+          }
+          $relTag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } `
+                    elseif ("${{ inputs.tag }}") { "${{ inputs.tag }}" } `
+                    else { "v$ver" }
+          echo "APP_VERSION=$ver" >> $env:GITHUB_ENV
+          echo "RELEASE_TAG=$relTag" >> $env:GITHUB_ENV
+
+      - name: Setup Node.js & pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Build Web Editor frontend
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python package & run core unit tests
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip build
+          python -m pip install -e .
+          python -m unittest tests/test_chemistry.py tests/test_updater.py -v
+
+      - name: Build Windows x64 & ARM64 Installers, Portable ZIPs, Wheel & latest.json
+        shell: pwsh
+        run: |
+          $prevTag = git describe --tags --abbrev=0 --exclude="${{ env.RELEASE_TAG }}" 2>$null
+          if ($prevTag) {
+            $notes = (git log "$prevTag..HEAD" --pretty=format:"- %s" -n 20) -join "`n"
+          } else {
+            $notes = "Formula Editor ${{ env.RELEASE_TAG }} - Windows x64 & ARM64 Setup installers and portable auto-update bundles."
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 `
+            -RepoSlug "${{ github.repository }}" `
+            -ReleaseNotes $notes `
+            -SkipWebBuild
+          python -m build --wheel --outdir "releases\${{ env.APP_VERSION }}"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $assets = Get-ChildItem -Path "releases\${{ env.APP_VERSION }}" -File | Select-Object -ExpandProperty FullName
+          gh release view "${{ env.RELEASE_TAG }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "${{ env.RELEASE_TAG }}" @assets --clobber
+          } else {
+            gh release create "${{ env.RELEASE_TAG }}" @assets `
+              --title "Formula Editor ${{ env.RELEASE_TAG }}" `
+              --generate-notes
+          }

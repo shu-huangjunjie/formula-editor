@@ -1,0 +1,19 @@
+{
+  "name": "formula-editor-web",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "antd": "^5.27.0",
+    "@ant-design/icons": "^5.6.1",
+    "mathlive": "0.109.2"
+  },
+  "devDependencies": {
+    "vite": "^6.4.1"
+  }
+}

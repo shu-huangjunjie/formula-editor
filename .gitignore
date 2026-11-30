@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+office-ribbon/build/
+dist/
+releases/
+node_modules/
+formula_editor/static/
+test-11-28-huang/
