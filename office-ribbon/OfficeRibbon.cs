@@ -16,7 +16,7 @@ using Word = Microsoft.Office.Interop.Word;
 using Ppt = Microsoft.Office.Interop.PowerPoint;
 
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("0.3.1.0")]
+[assembly: AssemblyVersion("0.3.2.0")]
 
 namespace FormulaEditor {
     [ComVisible(true), Guid("75611092-BD0A-4FC4-B98E-070FB9DCEB87"),

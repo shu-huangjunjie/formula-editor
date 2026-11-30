@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -111,6 +112,7 @@ namespace FormulaEditorSetup {
                 CreateShortcut(desktopLnk, exePath, "ui", installDir, iconPath, "Formula Editor 原生公式编辑器");
             }
             RegisterUninstaller(installDir, iconPath);
+            RegisterAppPathAndNotifyShell(installDir, startMenuLnk);
 
             log("[4/4] 安装完成！可在 Word / PowerPoint 功能区或开始菜单中启动 Formula Editor。");
         }
@@ -158,6 +160,25 @@ namespace FormulaEditorSetup {
                 if (File.Exists(iconPath))
                     scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { iconPath + ",0" });
                 scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+            } catch { }
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern void SHChangeNotify(int wEventId, uint uFlags, string dwItem1, string dwItem2);
+
+        private static void RegisterAppPathAndNotifyShell(string installDir, string startMenuLnk) {
+            try {
+                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\formula-editor.exe")) {
+                    if (key != null) {
+                        key.SetValue("", Path.Combine(installDir, "formula-editor.exe"));
+                        key.SetValue("Path", installDir);
+                    }
+                }
+            } catch { }
+            try {
+                SHChangeNotify(0x00001000, 0x0005, Path.GetDirectoryName(startMenuLnk), null);
+                SHChangeNotify(0x00000002, 0x0005, startMenuLnk, null);
+                SHChangeNotify(0x08000000, 0x0000, null, null);
             } catch { }
         }
 

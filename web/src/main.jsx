@@ -141,7 +141,7 @@ function App() {
   const [pastedImage, setPastedImage] = useState(null);
   const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
-  const [appInfo, setAppInfo] = useState({ version: '0.3.1', repo: 'shu-huangjunjie/formula-editor' });
+  const [appInfo, setAppInfo] = useState({ version: '0.3.2', repo: 'shu-huangjunjie/formula-editor' });
   const [hasUpdate, setHasUpdate] = useState(false);
 
   const [saved, setSaved] = useState(() =>

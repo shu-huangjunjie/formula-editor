@@ -111,7 +111,8 @@ Set-Value $inproc 'ThreadingModel' 'Both'
 Set-Value $inproc 'Class' 'FormulaEditor.Ribbon'
 Set-Value $inproc 'Assembly' ([Reflection.AssemblyName]::GetAssemblyName($dll).FullName)
 Set-Value $inproc 'RuntimeVersion' 'v4.0.30319'
-Set-Value $inproc 'CodeBase' ([Uri]::new($dll).AbsoluteUri)
+# Use unescaped file:/// URI (matching regasm /codebase); %20 percent-encoding breaks mscoree.dll COM activation in paths with spaces!
+Set-Value $inproc 'CodeBase' ('file:///' + ($dll -replace '\\', '/'))
 foreach ($path in $addins) {
     Set-Value $path 'FriendlyName' 'Formula Editor'
     Set-Value $path 'Description' 'Insert and edit native Office equations.'
