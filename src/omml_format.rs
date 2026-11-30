@@ -431,28 +431,70 @@ fn emit_formatted_node(
         return;
     }
 
-    // Pad labeled reaction arrows (<m:limUpp>/<m:limLow> over →, ⇌, etc.) with symmetric medium math space.
-    let is_labeled_arrow = !compact
-        && matches!(name, "limUpp" | "limLow")
-        && node.descendants().any(|n| {
-            n.is_element()
-                && n.tag_name().name() == "r"
-                && semantic_run_text(n)
-                    .chars()
-                    .any(|c| matches!(c, '→' | '←' | '↔' | '⇌' | '⇒' | '⇐' | '⇔'))
+    // Convert labeled reaction arrows (<m:limUpp>/<m:limLow> over →, ⇌, etc.) into Word's native
+    // extensible arrow (<m:groupChr> with vertJc matching pos so the arrow aligns on the math axis)
+    // and wrap in symmetric medium math space.
+    if !compact && matches!(name, "limUpp" | "limLow") {
+        let arrow_char = find_child(node, "e").and_then(|e| {
+            let mut found = None;
+            for n in e.descendants().filter(|n| n.is_element() && n.tag_name().name() == "r") {
+                let t = semantic_run_text(n);
+                let trimmed = t.trim();
+                let mut cs = trimmed.chars();
+                if let (Some(c), None) = (cs.next(), cs.next()) {
+                    if matches!(c, '→' | '←' | '↔' | '⇌' | '⇒' | '⇐' | '⇔') {
+                        found = Some(c);
+                    }
+                }
+            }
+            found
         });
-    if is_labeled_arrow {
-        let ctrl_rpr = if is_slide {
-            a_rpr_xml(font, None, half_pts, None)
-        } else {
-            w_rpr_xml(font, None, half_pts, None)
-        };
-        out.push_str(&format!(
-            r#"<m:d><m:dPr><m:begChr m:val="&#x205f;"/><m:endChr m:val="&#x205f;"/><m:grow m:val="0"/><m:ctrlPr>{ctrl_rpr}</m:ctrlPr></m:dPr><m:e>"#
-        ));
-        emit_formatted_node(node, font, half_pts, times_style, ordinary, is_slide, true, out);
-        out.push_str("</m:e></m:d>");
-        return;
+        if let (Some(arrow), Some(lim)) = (arrow_char, find_child(node, "lim")) {
+            let pos = if name == "limUpp" { "bot" } else { "top" };
+            let ctrl_rpr = if is_slide {
+                a_rpr_xml(font, None, half_pts, None)
+            } else {
+                w_rpr_xml(font, None, half_pts, None)
+            };
+            let pad_rpr = if is_slide {
+                a_rpr_xml(font, None, half_pts, Some((false, false)))
+            } else {
+                w_rpr_xml(font, None, half_pts, Some((false, false)))
+            };
+            let pad_run = format!(
+                r#"<m:r><m:rPr><m:lit/><m:nor/></m:rPr>{pad_rpr}<m:t xml:space="preserve">&#x2009;</m:t></m:r>"#
+            );
+            out.push_str(&format!(
+                r#"<m:d><m:dPr><m:begChr m:val="&#x205f;"/><m:endChr m:val="&#x205f;"/><m:grow m:val="0"/><m:ctrlPr>{ctrl_rpr}</m:ctrlPr></m:dPr><m:e><m:groupChr><m:groupChrPr><m:chr m:val="{}"/><m:pos m:val="{pos}"/><m:vertJc m:val="{pos}"/><m:ctrlPr>{ctrl_rpr}</m:ctrlPr></m:groupChrPr><m:e>{pad_run}"#,
+                escape_xml(&arrow.to_string())
+            ));
+            for lc in lim.children().filter(|c| c.is_element()) {
+                emit_formatted_node(lc, font, half_pts, times_style, ordinary, is_slide, true, out);
+            }
+            out.push_str(&format!("{pad_run}</m:e></m:groupChr></m:e></m:d>"));
+            return;
+        }
+    }
+
+    // Preserve symmetric medium math space around existing extensible arrow <m:groupChr> on restyle
+    if !compact && name == "groupChr" {
+        let chr = find_child(node, "groupChrPr")
+            .and_then(|p| find_child(p, "chr"))
+            .and_then(|c| attr_val(c, "val"))
+            .unwrap_or("");
+        if chr.chars().any(|c| matches!(c, '→' | '←' | '↔' | '⇌' | '⇒' | '⇐' | '⇔')) {
+            let ctrl_rpr = if is_slide {
+                a_rpr_xml(font, None, half_pts, None)
+            } else {
+                w_rpr_xml(font, None, half_pts, None)
+            };
+            out.push_str(&format!(
+                r#"<m:d><m:dPr><m:begChr m:val="&#x205f;"/><m:endChr m:val="&#x205f;"/><m:grow m:val="0"/><m:ctrlPr>{ctrl_rpr}</m:ctrlPr></m:dPr><m:e>"#
+            ));
+            emit_formatted_node(node, font, half_pts, times_style, ordinary, is_slide, true, out);
+            out.push_str("</m:e></m:d>");
+            return;
+        }
     }
 
     let child_compact = compact || matches!(name, "sub" | "sup" | "lim" | "deg" | "fName");

@@ -409,12 +409,29 @@ fn convert_node(node: Node, out: &mut String) {
             }
         }
         "groupChr" => {
-            let pos = find_child(node, "groupChrPr")
+            let props = find_child(node, "groupChrPr");
+            let pos = props
                 .and_then(|p| find_child(p, "pos"))
                 .and_then(|c| attr_val(c, "val"))
                 .unwrap_or("bot");
+            let chr = props
+                .and_then(|p| find_child(p, "chr"))
+                .and_then(|c| attr_val(c, "val"))
+                .unwrap_or("");
             let base = convert_arg(node, "e");
-            if pos == "top" {
+            if let Some(arrow_ch) = chr.chars().next().filter(|c| {
+                matches!(c, '→' | '←' | '↔' | '⇌' | '⇒' | '⇐' | '⇔')
+            }) {
+                let cmd = unicode_char_to_latex(arrow_ch).unwrap_or("\\rightarrow");
+                let label = base
+                    .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{2002}' | '\u{2009}' | '\u{205f}'))
+                    .trim();
+                if pos == "top" {
+                    out.push_str(&format!("\\underset{{{label}}}{{{cmd}}}"));
+                } else {
+                    out.push_str(&format!("\\overset{{{label}}}{{{cmd}}}"));
+                }
+            } else if pos == "top" {
                 out.push_str(&format!("\\overbrace{{{base}}}"));
             } else {
                 out.push_str(&format!("\\underbrace{{{base}}}"));
