@@ -257,11 +257,16 @@ fn emit_formatted_run(
             continue;
         }
 
-        // Binary operator spacing for +, −, ·, × (when not leading unary sign or compact script)
-        let binary_pad = if !compact_parent && matches!(ch, '+' | '−' | '·' | '⋅' | '×') {
+        // Binary & reaction-arrow operator spacing for +, −, ·, ×, →, ⇌, etc.
+        let binary_pad = if !compact_parent
+            && matches!(
+                ch,
+                '+' | '−' | '·' | '⋅' | '×' | '→' | '←' | '↔' | '⇌' | '⇒' | '⇐' | '⇔'
+            )
+        {
             if ch == '−' && i == 0 && run.prev_sibling_element().is_none() {
                 None // Leading unary minus
-            } else if matches!(ch, '+' | '−') {
+            } else if matches!(ch, '+' | '−' | '→' | '←' | '↔' | '⇌' | '⇒' | '⇐' | '⇔') {
                 Some("\u{205f}")
             } else {
                 Some("\u{2009}")
@@ -423,6 +428,30 @@ fn emit_formatted_node(
     }
     if name == "r" {
         emit_formatted_run(node, font, half_pts, times_style, ordinary, is_slide, compact, out);
+        return;
+    }
+
+    // Pad labeled reaction arrows (<m:limUpp>/<m:limLow> over →, ⇌, etc.) with symmetric medium math space.
+    let is_labeled_arrow = !compact
+        && matches!(name, "limUpp" | "limLow")
+        && node.descendants().any(|n| {
+            n.is_element()
+                && n.tag_name().name() == "r"
+                && semantic_run_text(n)
+                    .chars()
+                    .any(|c| matches!(c, '→' | '←' | '↔' | '⇌' | '⇒' | '⇐' | '⇔'))
+        });
+    if is_labeled_arrow {
+        let ctrl_rpr = if is_slide {
+            a_rpr_xml(font, None, half_pts, None)
+        } else {
+            w_rpr_xml(font, None, half_pts, None)
+        };
+        out.push_str(&format!(
+            r#"<m:d><m:dPr><m:begChr m:val="&#x205f;"/><m:endChr m:val="&#x205f;"/><m:grow m:val="0"/><m:ctrlPr>{ctrl_rpr}</m:ctrlPr></m:dPr><m:e>"#
+        ));
+        emit_formatted_node(node, font, half_pts, times_style, ordinary, is_slide, true, out);
+        out.push_str("</m:e></m:d>");
         return;
     }
 

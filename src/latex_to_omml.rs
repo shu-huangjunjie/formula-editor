@@ -132,24 +132,45 @@ fn is_stretchy_fence_mrow<'a, 'b, 'c>(children: &'a [Node<'b, 'c>]) -> Option<(S
     None
 }
 
+fn is_nary_stop_node(node: Node) -> bool {
+    if node.tag_name().name() != "mo" {
+        return false;
+    }
+    let t = node_text(node);
+    matches!(
+        t.trim(),
+        "=" | "<" | ">" | "≤" | "≥" | "≠" | "≈" | "≡" | "∝"
+            | "→" | "←" | "↔" | "⇌" | "⇒" | "⇐" | "⇔" | "," | ";"
+    )
+}
+
+fn emit_node_slice(kids: &[Node], out: &mut String) {
+    let mut i = 0;
+    while i < kids.len() {
+        let child = kids[i];
+        // Handle n-ary operator (∫, ∑, ∏, ...) by absorbing its following integrand/summand
+        // into <m:nary><m:e>...</m:e></m:nary> so Word never displays an empty placeholder box.
+        if is_nary_node(child) {
+            let mut end = i + 1;
+            while end < kids.len() && !is_nary_stop_node(kids[end]) {
+                end += 1;
+            }
+            emit_nary(child, &kids[i + 1..end], out);
+            i = end;
+            continue;
+        }
+        emit_node(child, out);
+        i += 1;
+    }
+}
+
 fn emit_children(parent: Node, out: &mut String) {
     let kids = elem_children(parent);
     if let Some((beg, end, inner)) = is_stretchy_fence_mrow(&kids) {
         emit_delim(&beg, &end, inner, out);
         return;
     }
-    let mut i = 0;
-    while i < kids.len() {
-        let child = kids[i];
-        // Handle n-ary operator with following integrand/summand as sibling
-        if is_nary_node(child) {
-            emit_nary(child, None, out);
-            i += 1;
-            continue;
-        }
-        emit_node(child, out);
-        i += 1;
-    }
+    emit_node_slice(&kids, out);
 }
 
 fn emit_delim(beg: &str, end: &str, inner: &[Node], out: &mut String) {
@@ -192,7 +213,7 @@ fn is_nary_node(node: Node) -> bool {
     }
 }
 
-fn emit_nary(node: Node, body: Option<Node>, out: &mut String) {
+fn emit_nary(node: Node, body: &[Node], out: &mut String) {
     let tag = node.tag_name().name();
     let kids = elem_children(node);
     let (op_char, sub, sup, lim_loc) = match tag {
@@ -240,9 +261,7 @@ fn emit_nary(node: Node, body: Option<Node>, out: &mut String) {
         emit_node(s, out);
     }
     out.push_str("</m:sup><m:e>");
-    if let Some(b) = body {
-        emit_node(b, out);
-    }
+    emit_node_slice(body, out);
     out.push_str("</m:e></m:nary>");
 }
 
@@ -309,7 +328,7 @@ fn emit_node(node: Node, out: &mut String) {
         "mo" => {
             let text = node_text(node);
             if is_nary_op_text(&text).is_some() {
-                emit_nary(node, None, out);
+                emit_nary(node, &[], out);
             } else {
                 emit_run(&text, Some("normal"), false, out);
             }
@@ -355,7 +374,7 @@ fn emit_node(node: Node, out: &mut String) {
         }
         "msub" => {
             if is_nary_node(node) {
-                emit_nary(node, None, out);
+                emit_nary(node, &[], out);
                 return;
             }
             let kids = elem_children(node);
@@ -369,7 +388,7 @@ fn emit_node(node: Node, out: &mut String) {
         }
         "msup" => {
             if is_nary_node(node) {
-                emit_nary(node, None, out);
+                emit_nary(node, &[], out);
                 return;
             }
             let kids = elem_children(node);
@@ -383,7 +402,7 @@ fn emit_node(node: Node, out: &mut String) {
         }
         "msubsup" => {
             if is_nary_node(node) {
-                emit_nary(node, None, out);
+                emit_nary(node, &[], out);
                 return;
             }
             let kids = elem_children(node);
@@ -399,7 +418,7 @@ fn emit_node(node: Node, out: &mut String) {
         }
         "munder" => {
             if is_nary_node(node) {
-                emit_nary(node, None, out);
+                emit_nary(node, &[], out);
                 return;
             }
             let kids = elem_children(node);
@@ -426,7 +445,7 @@ fn emit_node(node: Node, out: &mut String) {
         }
         "mover" => {
             if is_nary_node(node) {
-                emit_nary(node, None, out);
+                emit_nary(node, &[], out);
                 return;
             }
             let kids = elem_children(node);
@@ -463,7 +482,7 @@ fn emit_node(node: Node, out: &mut String) {
         }
         "munderover" => {
             if is_nary_node(node) {
-                emit_nary(node, None, out);
+                emit_nary(node, &[], out);
                 return;
             }
             let kids = elem_children(node);
