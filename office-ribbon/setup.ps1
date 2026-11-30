@@ -40,11 +40,28 @@ if ($Uninstall) {
     return
 }
 
-$python = Join-Path $root '.venv\Scripts\python.exe'
-if (!(Test-Path -LiteralPath $python)) { throw 'Create the project .venv and install Formula Editor first.' }
-& $python -c 'import webview, pypandoc; pypandoc.get_pandoc_path()'
-if ($LASTEXITCODE) { throw 'Install the project dependencies in .venv first.' }
-if (!(Test-Path -LiteralPath (Join-Path $root 'formula_editor\static\index.html'))) { throw 'Build the web editor before installing the ribbon.' }
+$exePath = Join-Path $root 'formula-editor.exe'
+if (!(Test-Path -LiteralPath $exePath)) {
+    throw "Native binary formula-editor.exe not found at $exePath. Build with 'cargo build --release' or extract a release bundle first."
+}
+
+function Install-StixFont {
+    $src = Join-Path $root 'assets\fonts\STIXTwoMath-Regular.ttf'
+    if (!(Test-Path -LiteralPath $src)) { return }
+    try {
+        $fontsDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
+        $null = New-Item -ItemType Directory -Force -Path $fontsDir
+        $dst = Join-Path $fontsDir 'STIXTwoMath-Regular.ttf'
+        if (!(Test-Path -LiteralPath $dst) -or (Get-Item -LiteralPath $dst).Length -ne (Get-Item -LiteralPath $src).Length) {
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+        }
+        $regPath = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+        $null = New-Item -Path $regPath -Force
+        Set-ItemProperty -Path $regPath -Name 'STIX Two Math (TrueType)' -Value $dst
+    } catch {
+        # Font installation is best-effort and must not block Ribbon setup.
+    }
+}
 
 function Find-Pia([string]$folder, [string]$name) {
     $candidate = Get-ChildItem -LiteralPath (Join-Path $env:WINDIR "assembly\$folder\$name") -Filter "$name.dll" -Recurse |
@@ -78,11 +95,9 @@ if (!(Test-Path -LiteralPath $dll)) {
 }
 [IO.File]::WriteAllText((Join-Path $bin 'project-root.txt'), $root)
 if ($BuildOnly) { Write-Output $dll; return }
-Push-Location -LiteralPath $root
-try {
-    & $python -m formula_editor.font_fallback
-    if ($LASTEXITCODE) { throw 'Unable to install the STIX Two Math companion font for the current user.' }
-} finally { Pop-Location }
+
+Install-StixFont
+
 function Set-Value([string]$path, [string]$name, $value, [string]$kind='String') {
     $key = $userRegistry.CreateSubKey($path)
     try { $key.SetValue($name, $value, [Microsoft.Win32.RegistryValueKind]$kind) } finally { $key.Dispose() }
@@ -106,73 +121,85 @@ Write-Output "Registered Formula Editor for Word and PowerPoint ($view, current 
 $superseded = @($installed | Where-Object { $_ -ne $progid })
 foreach ($id in $superseded) { Remove-OwnRegistration $id }
 Set-Value $statePath 'ProgID' $progid
+
 if ($ReloadRunning) {
-    # Only reconnect this add-in. Leave open documents and other add-ins alone.
-    $reload = @'
-from win32com.client import GetActiveObject
-import json
-import os
-from pathlib import Path
-import pywintypes
-import re
-import sys
-import urllib.request
-import win32gui
+    # Pure PowerShell hot-reload: zero Python dependency!
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class FormulaWinCheck {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+}
+"@ -ErrorAction SilentlyContinue
 
-def _has_visible_editor():
-    for title in ("插入公式", "编辑公式"):
-        hwnd = win32gui.FindWindow(None, title + " · Formula Editor")
-        if hwnd and win32gui.IsWindowVisible(hwnd):
-            return True
-    return False
+    $hasVisible = $false
+    foreach ($title in @('插入公式 · Formula Editor', '编辑公式 · Formula Editor')) {
+        $hwnd = [FormulaWinCheck]::FindWindow($null, $title)
+        if ($hwnd -ne [IntPtr]::Zero -and [FormulaWinCheck]::IsWindowVisible($hwnd)) {
+            $hasVisible = $true
+        }
+    }
+    if ($hasVisible) {
+        Write-Output 'Finish the open equation editor and restart Office to load the updated ribbon.'
+        return
+    }
 
-if _has_visible_editor():
-    print("Finish the open equation editor and restart Office to load the updated ribbon.")
-    sys.exit(0)
+    # Shut down any idle hidden warm daemon cleanly (bypassing system proxy)
+    $stateDir = Join-Path $env:LOCALAPPDATA 'Formula Editor'
+    if (Test-Path -LiteralPath $stateDir) {
+        foreach ($sf in (Get-ChildItem -LiteralPath $stateDir -Filter 'ribbon-host*.json' -ErrorAction SilentlyContinue)) {
+            try {
+                $info = Get-Content -LiteralPath $sf.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($info.port) {
+                    $req = [Net.HttpWebRequest]::Create("http://127.0.0.1:$($info.port)/api/daemon/shutdown")
+                    $req.Method = 'POST'
+                    $req.Proxy = $null
+                    $req.Timeout = 1000
+                    $req.ContentType = 'application/json'
+                    if ($info.token) { $req.Headers['X-Ribbon-Token'] = [string]$info.token }
+                    $req.Headers['X-Formula-Editor'] = '1'
+                    $bytes = [Text.Encoding]::UTF8.GetBytes('{}')
+                    $req.ContentLength = $bytes.Length
+                    $st = $req.GetRequestStream()
+                    $st.Write($bytes, 0, $bytes.Length)
+                    $st.Close()
+                    $resp = $req.GetResponse()
+                    $resp.Close()
+                }
+            } catch { }
+        }
+    }
 
-# Ask any idle hidden warm daemon to exit cleanly so the reloaded ribbon boots fresh code.
-for state_file in (Path(os.environ.get("LOCALAPPDATA", "")) / "Formula Editor").glob("ribbon-host*.json"):
-    try:
-        info = json.loads(state_file.read_text(encoding="utf-8"))
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{info['port']}/api/daemon/shutdown",
-            data=b"{}",
-            headers={"Content-Type": "application/json", "X-Ribbon-Token": info.get("token", ""), "X-Formula-Editor": "1"},
-            method="POST",
-        )
-        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=1.0).read()
-    except Exception:
-        pass
-
-for host in ("Word", "PowerPoint"):
-    try:
-        app = GetActiveObject(host + ".Application")
-    except pywintypes.com_error:
-        continue
-    try:
-        # An earlier reload may have been deferred while an editor or Office dialog was open.
-        old_ids = set(sys.argv[2:])
-        for item in app.COMAddIns:
-            if item.ProgId != sys.argv[1] and re.fullmatch(r"FormulaEditor\.Ribbon\.B[0-9A-F]{16}", item.ProgId):
-                old_ids.add(item.ProgId)
-        for old_id in old_ids:
-            try:
-                old = app.COMAddIns.Item(old_id)
-                if old.Connect:
-                    old.Connect = False
-            except pywintypes.com_error:
-                pass
-        app.COMAddIns.Update()
-        addin = app.COMAddIns.Item(sys.argv[1])
-        if addin.Connect:
-            addin.Connect = False
-        addin.Connect = True
-        if not addin.Connect:
-            raise RuntimeError("Add-in remains disconnected")
-        addin.Object._oleobj_.GetIDsOfNames("SetFamily")
-        print(host + ": reloaded")
-    except Exception as error:
-        print(host + ": restart after saving to load the new ribbon. " + str(error))
-'@
-    $reload | & $python - $progid @superseded
+    foreach ($hostName in @('Word', 'PowerPoint')) {
+        $app = $null
+        try {
+            $app = [Runtime.InteropServices.Marshal]::GetActiveObject("$hostName.Application")
+        } catch { continue }
+        try {
+            $oldIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($s in $superseded) { $null = $oldIds.Add($s) }
+            foreach ($item in $app.COMAddIns) {
+                $pidStr = [string]$item.ProgId
+                if ($pidStr -ne $progid -and $pidStr -match '^FormulaEditor\.Ribbon\.B[0-9A-F]{16}$') {
+                    $null = $oldIds.Add($pidStr)
+                }
+            }
+            foreach ($oldId in $oldIds) {
+                try {
+                    $old = $app.COMAddIns.Item($oldId)
+                    if ($old.Connect) { $old.Connect = $false }
+                } catch { }
+            }
+            $app.COMAddIns.Update()
+            $cur = $app.COMAddIns.Item($progid)
+            $cur.Connect = $false
+            $cur.Connect = $true
+            Write-Output "Reloaded $hostName ribbon."
+        } catch {
+            Write-Output "Restart $hostName to load the updated ribbon."
+        }
+    }
 }

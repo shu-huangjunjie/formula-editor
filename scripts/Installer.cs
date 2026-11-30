@@ -28,7 +28,6 @@ namespace FormulaEditorSetup {
         [STAThread]
         private static int Main(string[] args) {
             bool silent = false;
-            bool withOcr = false;
             bool skipRibbon = false;
             bool desktopShortcut = true;
             string targetDir = Path.Combine(
@@ -39,8 +38,6 @@ namespace FormulaEditorSetup {
                 string a = (raw ?? "").Trim();
                 if (a.Equals("/S", StringComparison.OrdinalIgnoreCase) || a.Equals("--silent", StringComparison.OrdinalIgnoreCase))
                     silent = true;
-                else if (a.Equals("/WithOcr", StringComparison.OrdinalIgnoreCase) || a.Equals("--with-ocr", StringComparison.OrdinalIgnoreCase))
-                    withOcr = true;
                 else if (a.Equals("/SkipRibbon", StringComparison.OrdinalIgnoreCase) || a.Equals("--skip-ribbon", StringComparison.OrdinalIgnoreCase))
                     skipRibbon = true;
                 else if (a.Equals("/NoDesktop", StringComparison.OrdinalIgnoreCase))
@@ -51,7 +48,7 @@ namespace FormulaEditorSetup {
 
             if (silent) {
                 try {
-                    RunInstall(targetDir, withOcr, skipRibbon, desktopShortcut, delegate { });
+                    RunInstall(targetDir, skipRibbon, desktopShortcut, delegate { });
                     return 0;
                 } catch (Exception ex) {
                     Console.Error.WriteLine(ex.Message);
@@ -61,24 +58,23 @@ namespace FormulaEditorSetup {
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new SetupForm(targetDir, withOcr, skipRibbon, desktopShortcut));
+            Application.Run(new SetupForm(targetDir, skipRibbon, desktopShortcut));
             return 0;
         }
 
-        internal static void RunInstall(string installDir, bool withOcr, bool skipRibbon, bool desktopShortcut, Action<string> log) {
+        internal static void RunInstall(string installDir, bool skipRibbon, bool desktopShortcut, Action<string> log) {
             if (string.IsNullOrWhiteSpace(installDir))
                 throw new InvalidOperationException("请先选择有效的安装目录。");
             installDir = Path.GetFullPath(installDir);
             Directory.CreateDirectory(installDir);
 
-            log("[1/4] 正在解压 Formula Editor v" + AppVersion + " (" + ArchLabel + ") 到：" + installDir);
+            log("[1/4] 正在解压原生 Rust 版 Formula Editor v" + AppVersion + " (" + ArchLabel + ") 到：" + installDir);
             ExtractEmbeddedPayload(installDir);
 
-            log("[2/4] 正在配置 Python 环境、依赖项与 Office 功能区插件...");
+            log("[2/4] 正在安装配套数学字体并注册 Word / PowerPoint 功能区插件（无需 Python）...");
             string installScript = Path.Combine(installDir, "scripts", "install.ps1");
             var psArgs = new StringBuilder("-NoProfile -ExecutionPolicy Bypass -File \"");
             psArgs.Append(installScript).Append("\"");
-            if (withOcr) psArgs.Append(" -WithOcr");
             if (skipRibbon) psArgs.Append(" -SkipRibbon");
 
             var psi = new ProcessStartInfo("powershell.exe", psArgs.ToString()) {
@@ -101,16 +97,18 @@ namespace FormulaEditorSetup {
                 proc.BeginErrorReadLine();
                 proc.WaitForExit();
                 if (proc.ExitCode != 0)
-                    throw new InvalidOperationException("环境初始化或插件注册失败（退出码 " + proc.ExitCode + "），请确认本机已安装 Python 3.10+。");
+                    throw new InvalidOperationException("Office 功能区插件注册失败（退出码 " + proc.ExitCode + "）。请确认已安装 Microsoft Office (Word / PowerPoint)。");
             }
 
             log("[3/4] 正在创建开始菜单快捷方式与卸载信息...");
-            string iconPath = Path.Combine(installDir, "formula_editor", "static", "app-icon.ico");
+            string exePath = Path.Combine(installDir, "formula-editor.exe");
+            string iconPath = Path.Combine(installDir, "assets", "static", "app-icon.ico");
+            if (!File.Exists(iconPath)) iconPath = exePath;
             string startMenuLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Formula Editor.lnk");
-            CreateShortcut(startMenuLnk, Path.Combine(installDir, "formula.cmd"), "ui", installDir, iconPath, "Formula Editor 原生公式编辑器");
+            CreateShortcut(startMenuLnk, exePath, "ui", installDir, iconPath, "Formula Editor 原生公式编辑器");
             if (desktopShortcut) {
                 string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Formula Editor.lnk");
-                CreateShortcut(desktopLnk, Path.Combine(installDir, "formula.cmd"), "ui", installDir, iconPath, "Formula Editor 原生公式编辑器");
+                CreateShortcut(desktopLnk, exePath, "ui", installDir, iconPath, "Formula Editor 原生公式编辑器");
             }
             RegisterUninstaller(installDir, iconPath);
 
@@ -131,7 +129,16 @@ namespace FormulaEditorSetup {
                         string dest = Path.GetFullPath(Path.Combine(fullRoot, entry.FullName));
                         if (!dest.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase)) continue;
                         Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                        entry.ExtractToFile(dest, true);
+                        try {
+                            entry.ExtractToFile(dest, true);
+                        } catch (IOException) {
+                            if (!dest.EndsWith("formula-editor.exe", StringComparison.OrdinalIgnoreCase)) throw;
+                            // If a previous formula-editor.exe daemon is still running, rename it out of the way.
+                            string oldPath = dest + ".old";
+                            try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
+                            File.Move(dest, oldPath);
+                            entry.ExtractToFile(dest, true);
+                        }
                     }
                 }
             }
@@ -148,7 +155,6 @@ namespace FormulaEditorSetup {
                 scType.InvokeMember("Arguments", BindingFlags.SetProperty, null, shortcut, new object[] { arguments });
                 scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { workDir });
                 scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { desc });
-                scType.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, shortcut, new object[] { 7 }); // Minimized cmd shim
                 if (File.Exists(iconPath))
                     scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { iconPath + ",0" });
                 scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
@@ -177,7 +183,6 @@ namespace FormulaEditorSetup {
             private readonly TextBox txtDir;
             private readonly CheckBox chkRibbon;
             private readonly CheckBox chkDesktop;
-            private readonly CheckBox chkOcr;
             private readonly TextBox txtLog;
             private readonly ProgressBar bar;
             private readonly Button btnInstall;
@@ -185,10 +190,10 @@ namespace FormulaEditorSetup {
             private bool installing;
             private bool completed;
 
-            internal SetupForm(string initialDir, bool withOcr, bool skipRibbon, bool desktopShortcut) {
+            internal SetupForm(string initialDir, bool skipRibbon, bool desktopShortcut) {
                 Text = "Formula Editor v" + AppVersion + " (" + ArchLabel + ") 安装程序";
                 Width = 580;
-                Height = 470;
+                Height = 445;
                 StartPosition = FormStartPosition.CenterScreen;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 MaximizeBox = false;
@@ -198,13 +203,13 @@ namespace FormulaEditorSetup {
 
                 var header = new Panel { Dock = DockStyle.Top, Height = 68, BackColor = Color.FromArgb(19, 32, 51) };
                 header.Controls.Add(new Label {
-                    Text = "Formula Editor  v" + AppVersion,
+                    Text = "Formula Editor  v" + AppVersion + "  (Rust 原生版)",
                     ForeColor = Color.White,
                     Font = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Bold),
                     Left = 18, Top = 11, AutoSize = true,
                 });
                 header.Controls.Add(new Label {
-                    Text = "原生 Office 数学与化学公式编辑器 · " + ArchLabel + " 安装向导（支持在线自动更新）",
+                    Text = "原生 Office 数学与化学公式编辑器 · " + ArchLabel + " 零依赖高速安装（支持在线自动更新）",
                     ForeColor = Color.FromArgb(191, 219, 254),
                     Font = new Font("Microsoft YaHei UI", 8.8f),
                     Left = 18, Top = 40, AutoSize = true,
@@ -221,27 +226,26 @@ namespace FormulaEditorSetup {
 
                 chkRibbon = new CheckBox { Text = "安装并注册 Word / PowerPoint 功能区插件（推荐）", Left = 18, Top = 138, Width = 520, Checked = !skipRibbon };
                 chkDesktop = new CheckBox { Text = "创建桌面快捷方式（同时创建开始菜单项与卸载入口）", Left = 18, Top = 164, Width = 520, Checked = desktopShortcut };
-                chkOcr = new CheckBox { Text = "同时安装本地离线手写 / 图片公式识别引擎（ONNX OCR，首次下载约 120MB）", Left = 18, Top = 190, Width = 530, Checked = withOcr };
 
                 txtLog = new TextBox {
-                    Left = 18, Top = 222, Width = 532, Height = 148,
+                    Left = 18, Top = 196, Width = 532, Height = 148,
                     Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
                     BackColor = Color.White, Font = new Font("Consolas", 8.8f),
-                    Text = "准备就绪。点击「开始安装」将自动解压程序、配置环境并注册 Office 功能区插件。\r\n",
+                    Text = "准备就绪。点击「开始安装」将解压单文件原生引擎并注册 Office 功能区插件（无需 Python 环境）。\r\n",
                 };
-                bar = new ProgressBar { Left = 18, Top = 376, Width = 532, Height = 12, Style = ProgressBarStyle.Continuous };
+                bar = new ProgressBar { Left = 18, Top = 352, Width = 532, Height = 12, Style = ProgressBarStyle.Continuous };
 
                 btnInstall = new Button {
-                    Text = "开始安装", Left = 354, Top = 398, Width = 102, Height = 30,
+                    Text = "开始安装", Left = 354, Top = 374, Width = 102, Height = 30,
                     BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
                 };
                 btnInstall.FlatAppearance.BorderSize = 0;
-                btnClose = new Button { Text = "取消", Left = 464, Top = 398, Width = 86, Height = 30 };
+                btnClose = new Button { Text = "取消", Left = 464, Top = 374, Width = 86, Height = 30 };
 
                 btnInstall.Click += delegate { StartInstall(); };
                 btnClose.Click += delegate { if (!installing) Close(); };
 
-                Controls.AddRange(new Control[] { header, lblDir, txtDir, btnBrowse, chkRibbon, chkDesktop, chkOcr, txtLog, bar, btnInstall, btnClose });
+                Controls.AddRange(new Control[] { header, lblDir, txtDir, btnBrowse, chkRibbon, chkDesktop, txtLog, bar, btnInstall, btnClose });
                 AcceptButton = btnInstall;
             }
 
@@ -263,19 +267,17 @@ namespace FormulaEditorSetup {
                 txtDir.Enabled = false;
                 chkRibbon.Enabled = false;
                 chkDesktop.Enabled = false;
-                chkOcr.Enabled = false;
                 bar.Style = ProgressBarStyle.Marquee;
                 txtLog.Clear();
 
                 string dir = txtDir.Text.Trim();
-                bool ocr = chkOcr.Checked;
                 bool skipRib = !chkRibbon.Checked;
                 bool desk = chkDesktop.Checked;
 
                 ThreadPool.QueueUserWorkItem(delegate {
                     Exception err = null;
                     try {
-                        RunInstall(dir, ocr, skipRib, desk, AppendLog);
+                        RunInstall(dir, skipRib, desk, AppendLog);
                     } catch (Exception ex) {
                         err = ex;
                     }
@@ -300,7 +302,6 @@ namespace FormulaEditorSetup {
                             txtDir.Enabled = true;
                             chkRibbon.Enabled = true;
                             chkDesktop.Enabled = true;
-                            chkOcr.Enabled = true;
                             MessageBox.Show("安装失败：\n" + err.Message, "安装错误 · Formula Editor", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
                     });

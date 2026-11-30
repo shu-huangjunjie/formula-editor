@@ -1,4 +1,4 @@
-name: Release Formula Editor
+name: Release Formula Editor (Rust)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.2.0; defaults to v<pyproject.toml version>)'
+        description: 'Release tag (e.g. v0.3.0; defaults to v<Cargo.toml version>)'
         required: false
         default: ''
 
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build-and-publish:
-    name: Build, Test & Publish Release
+    name: Build, Test & Publish Native Windows x64 + ARM64 Release
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -31,16 +31,12 @@ jobs:
       - name: Verify version consistency across manifests
         shell: pwsh
         run: |
-          $pyproj = (Get-Content pyproject.toml -Raw)
-          if ($pyproj -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Missing version in pyproject.toml' }
+          $cargo = (Get-Content Cargo.toml -Raw)
+          if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Missing version in Cargo.toml' }
           $ver = $Matches[1]
-          $init = (Get-Content formula_editor/__init__.py -Raw)
-          if ($init -notmatch '__version__\s*=\s*"([^"]+)"' -or $Matches[1] -ne $ver) {
-            throw "Version mismatch between pyproject.toml ($ver) and formula_editor/__init__.py"
-          }
           $webVer = (Get-Content web/package.json -Raw | ConvertFrom-Json).version
           if ($webVer -ne $ver) {
-            throw "Version mismatch between pyproject.toml ($ver) and web/package.json ($webVer)"
+            throw "Version mismatch between Cargo.toml ($ver) and web/package.json ($webVer)"
           }
           if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$ver") {
             throw "Tag (${{ github.ref_name }}) must match v$ver. Run scripts/release-tag.ps1."
@@ -67,32 +63,28 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Setup Rust toolchain (x64 + ARM64)
+        uses: dtolnay/rust-toolchain@stable
         with:
-          python-version: '3.12'
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
 
-      - name: Install Python package & run core unit tests
+      - name: Run Rust unit & integration tests
         shell: pwsh
-        run: |
-          python -m pip install --upgrade pip build
-          python -m pip install -e .
-          python -m unittest tests/test_chemistry.py tests/test_updater.py -v
+        run: cargo test --verbose
 
-      - name: Build Windows x64 & ARM64 Installers, Portable ZIPs, Wheel & latest.json
+      - name: Build Windows x64 & ARM64 Setup Installers, Portable ZIPs & latest.json
         shell: pwsh
         run: |
           $prevTag = git describe --tags --abbrev=0 --exclude="${{ env.RELEASE_TAG }}" 2>$null
           if ($prevTag) {
             $notes = (git log "$prevTag..HEAD" --pretty=format:"- %s" -n 20) -join "`n"
           } else {
-            $notes = "Formula Editor ${{ env.RELEASE_TAG }} - Windows x64 & ARM64 Setup installers and portable auto-update bundles."
+            $notes = "Formula Editor ${{ env.RELEASE_TAG }} (Rust) - Native Windows x64 & ARM64 Setup installers and portable auto-update bundles."
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 `
             -RepoSlug "${{ github.repository }}" `
             -ReleaseNotes $notes `
             -SkipWebBuild
-          python -m build --wheel --outdir "releases\${{ env.APP_VERSION }}"
 
       - name: Publish GitHub Release
         shell: pwsh

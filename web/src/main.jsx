@@ -50,7 +50,7 @@ import {
   STRUCTURE_GROUPS,
   buildMatrixLatex,
 } from './symbols.js';
-import defaultStyle from '../../formula_editor/default_style.json';
+import defaultStyle from '../../assets/default_style.json';
 
 const OcrPanel = React.lazy(() => import('./OcrPanel.jsx'));
 const ChemPanel = React.lazy(() => import('./ChemPanel.jsx'));
@@ -141,7 +141,7 @@ function App() {
   const [pastedImage, setPastedImage] = useState(null);
   const [shortcutModalOpen, setShortcutModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
-  const [appInfo, setAppInfo] = useState({ version: '0.2.0', repo: 'shu-huangjunjie/formula-editor' });
+  const [appInfo, setAppInfo] = useState({ version: '0.3.0', repo: 'shu-huangjunjie/formula-editor' });
   const [hasUpdate, setHasUpdate] = useState(false);
 
   const [saved, setSaved] = useState(() =>

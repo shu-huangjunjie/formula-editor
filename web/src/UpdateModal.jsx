@@ -5,7 +5,7 @@ import { CloudDownloadOutlined, GithubOutlined, ReloadOutlined, SafetyCertificat
 const { Paragraph, Text } = Typography;
 
 export default function UpdateModal({ open, initialInfo, onClose, onInfoChange }) {
-  const [version, setVersion] = useState(initialInfo?.version || '0.2.0');
+  const [version, setVersion] = useState(initialInfo?.version || '0.3.0');
   const [repo, setRepo] = useState(initialInfo?.repo || 'shu-huangjunjie/formula-editor');
   const [savingRepo, setSavingRepo] = useState(false);
   const [checking, setChecking] = useState(false);

@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import { cpSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const outDir = resolve('../formula_editor/static');
+const outDir = resolve('../assets/static');
 
 export default defineConfig({
   build: {

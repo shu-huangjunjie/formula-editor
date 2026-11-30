@@ -1,3 +1,6 @@
+target/
+formula-editor.exe
+formula-editor.exe.old
 .venv/
 __pycache__/
 *.pyc
@@ -7,5 +10,6 @@ office-ribbon/build/
 dist/
 releases/
 node_modules/
-formula_editor/static/
+assets/static/
+!assets/static/app-icon.ico
 test-11-28-huang/

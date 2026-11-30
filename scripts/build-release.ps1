@@ -1,17 +1,18 @@
-﻿# Build Windows x64 & ARM64 portable ZIPs, native GUI Setup.exe installers, SHA256SUMS, and latest.json.
+﻿# Build native Rust Windows x64 & ARM64 portable ZIPs, GUI Setup.exe installers, SHA256SUMS, and latest.json.
 param(
     [string]$RepoSlug = 'shu-huangjunjie/formula-editor',
     [string]$ReleaseNotes = '',
-    [switch]$SkipWebBuild
+    [switch]$SkipWebBuild,
+    [switch]$SkipRustBuild
 )
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 
-$initContent = [IO.File]::ReadAllText((Join-Path $projectRoot 'formula_editor\__init__.py'), $utf8NoBom)
-if ($initContent -notmatch '__version__\s*=\s*"([^"]+)"') {
-    throw 'Could not parse __version__ from formula_editor/__init__.py'
+$cargoToml = [IO.File]::ReadAllText((Join-Path $projectRoot 'Cargo.toml'), $utf8NoBom)
+if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+    throw 'Could not parse version from Cargo.toml'
 }
 $version = $Matches[1]
 $tag = "v$version"
@@ -37,117 +38,143 @@ if (-not $SkipWebBuild) {
     }
 }
 
-$staticIndex = Join-Path $projectRoot 'formula_editor\static\index.html'
+$staticIndex = Join-Path $projectRoot 'assets\static\index.html'
 if (-not (Test-Path -LiteralPath $staticIndex)) {
-    throw 'formula_editor/static/index.html is missing. Build the web UI before packaging.'
+    throw 'assets/static/index.html is missing. Build the web UI before packaging.'
+}
+
+$variants = @(
+    @{ Arch = 'x64';   RustTarget = 'x86_64-pc-windows-msvc';  PlatformKey = 'windows-x86_64';  CscPlatform = 'x64';    Define = 'ARCH_X64' },
+    @{ Arch = 'arm64'; RustTarget = 'aarch64-pc-windows-msvc'; PlatformKey = 'windows-aarch64'; CscPlatform = 'anycpu'; Define = 'ARCH_ARM64' }
+)
+
+if (-not $SkipRustBuild) {
+    Push-Location $projectRoot
+    try {
+        foreach ($v in $variants) {
+            Write-Host "[Rust] Building release binary for $($v.RustTarget)..." -ForegroundColor Cyan
+            cargo build --release --target $v.RustTarget
+            if ($LASTEXITCODE -ne 0) { throw "cargo build failed for $($v.RustTarget)" }
+        }
+    } finally {
+        Pop-Location
+    }
 }
 
 $outDir = Join-Path $projectRoot "releases\$version"
 $null = New-Item -ItemType Directory -Force -Path $outDir
-$stage = Join-Path $env:TEMP ("FormulaEditor-release-" + [Guid]::NewGuid().ToString('N'))
-$null = New-Item -ItemType Directory -Force -Path $stage
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $csc)) {
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+}
+if (-not (Test-Path -LiteralPath $csc)) {
+    throw 'C# compiler (csc.exe) not found in .NET Framework 4.0 directory.'
+}
+
+$installerSrc = Join-Path $projectRoot 'scripts\Installer.cs'
+$iconPath = Join-Path $projectRoot 'assets\static\app-icon.ico'
+$asmInfoPath = Join-Path $env:TEMP ("FormulaEditor-setup-ver-" + [Guid]::NewGuid().ToString('N') + '.cs')
+$asmVer = "$version.0"
+[IO.File]::WriteAllText($asmInfoPath, "using System.Reflection;`n[assembly: AssemblyVersion(`"$asmVer`")]`n[assembly: AssemblyFileVersion(`"$asmVer`")]`n", $utf8NoBom)
+
+$sumLines = [System.Collections.Generic.List[string]]::new()
+$platformsMap = [ordered]@{}
 
 try {
-    $copyFiles = @('pyproject.toml', 'formula.cmd', 'README.md', '.gitignore')
-    foreach ($f in $copyFiles) {
-        $src = Join-Path $projectRoot $f
-        if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $stage }
-    }
-    if (Test-Path -LiteralPath (Join-Path $projectRoot 'LICENSE')) {
-        Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $stage
-    }
-
-    # Copy formula_editor (including prebuilt static/ and fonts/, excluding __pycache__)
-    $feDst = Join-Path $stage 'formula_editor'
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'formula_editor') -Destination $feDst -Recurse
-    Get-ChildItem -Path $feDst -Directory -Filter '__pycache__' -Recurse | Remove-Item -Recurse -Force
-
-    # Copy office-ribbon sources (excluding build/)
-    $ribDst = Join-Path $stage 'office-ribbon'
-    $null = New-Item -ItemType Directory -Force -Path $ribDst
-    Get-ChildItem -LiteralPath (Join-Path $projectRoot 'office-ribbon') -File | Copy-Item -Destination $ribDst
-
-    # Copy scripts/ (excluding Installer.cs build source? Keep scripts/ intact for reference and uninstall.ps1)
-    $scrDst = Join-Path $stage 'scripts'
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'scripts') -Destination $scrDst -Recurse
-
-    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    if (-not (Test-Path -LiteralPath $csc)) {
-        $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
-    }
-    if (-not (Test-Path -LiteralPath $csc)) {
-        throw 'C# compiler (csc.exe) not found in .NET Framework 4.0 directory.'
-    }
-    $installerSrc = Join-Path $projectRoot 'scripts\Installer.cs'
-    $iconPath = Join-Path $projectRoot 'formula_editor\static\app-icon.ico'
-    $asmInfoPath = Join-Path $env:TEMP ("FormulaEditor-setup-ver-" + [Guid]::NewGuid().ToString('N') + '.cs')
-    $asmVer = "$version.0"
-    [IO.File]::WriteAllText($asmInfoPath, "using System.Reflection;`n[assembly: AssemblyVersion(`"$asmVer`")]`n[assembly: AssemblyFileVersion(`"$asmVer`")]`n", $utf8NoBom)
-
-    $variants = @(
-        @{ Arch = 'x64';   PlatformKey = 'windows-x86_64';  CscPlatform = 'x64';    Define = 'ARCH_X64' },
-        @{ Arch = 'arm64'; PlatformKey = 'windows-aarch64'; CscPlatform = 'anycpu'; Define = 'ARCH_ARM64' }
-    )
-
-    $sumLines = [System.Collections.Generic.List[string]]::new()
-    $platformsMap = [ordered]@{}
-
     foreach ($v in $variants) {
         $arch = $v.Arch
-        # Write tiny architecture metadata marker inside portable ZIP so each variant is distinct and self-describing
-        $metaPath = Join-Path $stage 'formula_editor\release_arch.json'
-        $metaJson = (@{ version = $version; arch = $arch; platform = $v.PlatformKey } | ConvertTo-Json -Compress)
-        [IO.File]::WriteAllText($metaPath, $metaJson, $utf8NoBom)
-
-        $zipName = "FormulaEditor-$version-Windows-$arch-portable.zip"
-        $zipPath = Join-Path $outDir $zipName
-        if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-        Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal
-        $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $sumLines.Add("$zipSha  $zipName")
-
-        # Build native GUI Setup.exe embedding the portable ZIP payload
-        $exeName = "FormulaEditor-$version-Windows-$arch-Setup.exe"
-        $exePath = Join-Path $outDir $exeName
-        if (Test-Path -LiteralPath $exePath) { Remove-Item -LiteralPath $exePath -Force }
-        $cscArgs = @(
-            '/nologo',
-            '/target:winexe',
-            "/platform:$($v.CscPlatform)",
-            "/define:$($v.Define)",
-            '/codepage:65001',
-            '/optimize+',
-            '/reference:System.dll',
-            '/reference:System.Drawing.dll',
-            '/reference:System.Windows.Forms.dll',
-            '/reference:System.IO.Compression.dll',
-            '/reference:System.IO.Compression.FileSystem.dll',
-            "/resource:$zipPath,FormulaEditor.payload.zip",
-            "/out:$exePath"
-        )
-        if (Test-Path -LiteralPath $iconPath) {
-            $cscArgs += "/win32icon:$iconPath"
+        $binPath = Join-Path $projectRoot "target\$($v.RustTarget)\release\formula-editor.exe"
+        if (-not (Test-Path -LiteralPath $binPath)) {
+            throw "Compiled binary missing: $binPath"
         }
-        $cscArgs += $installerSrc
-        $cscArgs += $asmInfoPath
-        & $csc @cscArgs
-        if ($LASTEXITCODE -ne 0) { throw "Failed to compile $exeName" }
-        $exeSha = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $sumLines.Add("$exeSha  $exeName")
 
-        $zipUrl = "https://github.com/$RepoSlug/releases/download/$tag/$zipName"
-        $exeUrl = "https://github.com/$RepoSlug/releases/download/$tag/$exeName"
-        $platformsMap[$v.PlatformKey] = [ordered]@{
-            url             = $zipUrl
-            sha256          = $zipSha
-            installerUrl    = $exeUrl
-            installerSha256 = $exeSha
+        $stage = Join-Path $env:TEMP ("FormulaEditor-release-$arch-" + [Guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Force -Path $stage
+        try {
+            Copy-Item -LiteralPath $binPath -Destination (Join-Path $stage 'formula-editor.exe')
+            foreach ($f in @('formula.cmd', 'README.md', 'LICENSE')) {
+                $src = Join-Path $projectRoot $f
+                if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $stage }
+            }
+
+            # Companion runtime assets (font for setup.ps1, default_style.json, app-icon.ico)
+            $null = New-Item -ItemType Directory -Force -Path (Join-Path $stage 'assets\fonts')
+            $null = New-Item -ItemType Directory -Force -Path (Join-Path $stage 'assets\static')
+            $stix = Join-Path $projectRoot 'assets\fonts\STIXTwoMath-Regular.ttf'
+            if (Test-Path -LiteralPath $stix) {
+                Copy-Item -LiteralPath $stix -Destination (Join-Path $stage 'assets\fonts\STIXTwoMath-Regular.ttf')
+            }
+            Copy-Item -LiteralPath (Join-Path $projectRoot 'assets\default_style.json') -Destination (Join-Path $stage 'assets\default_style.json')
+            if (Test-Path -LiteralPath $iconPath) {
+                Copy-Item -LiteralPath $iconPath -Destination (Join-Path $stage 'assets\static\app-icon.ico')
+            }
+
+            # Copy office-ribbon sources (excluding build/)
+            $ribDst = Join-Path $stage 'office-ribbon'
+            $null = New-Item -ItemType Directory -Force -Path $ribDst
+            Get-ChildItem -LiteralPath (Join-Path $projectRoot 'office-ribbon') -File | Copy-Item -Destination $ribDst
+
+            # Copy install/uninstall scripts
+            $scrDst = Join-Path $stage 'scripts'
+            $null = New-Item -ItemType Directory -Force -Path $scrDst
+            foreach ($sf in @('install.ps1', 'uninstall.ps1')) {
+                $sp = Join-Path $projectRoot "scripts\$sf"
+                if (Test-Path -LiteralPath $sp) { Copy-Item -LiteralPath $sp -Destination $scrDst }
+            }
+
+            # Architecture metadata marker
+            $metaJson = (@{ version = $version; arch = $arch; platform = $v.PlatformKey; engine = 'rust' } | ConvertTo-Json -Compress)
+            [IO.File]::WriteAllText((Join-Path $stage 'release_arch.json'), $metaJson, $utf8NoBom)
+
+            $zipName = "FormulaEditor-$version-Windows-$arch-portable.zip"
+            $zipPath = Join-Path $outDir $zipName
+            if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal
+            $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines.Add("$zipSha  $zipName")
+
+            # Build native GUI Setup.exe embedding the portable ZIP payload
+            $exeName = "FormulaEditor-$version-Windows-$arch-Setup.exe"
+            $exePath = Join-Path $outDir $exeName
+            if (Test-Path -LiteralPath $exePath) { Remove-Item -LiteralPath $exePath -Force }
+            $cscArgs = @(
+                '/nologo',
+                '/target:winexe',
+                "/platform:$($v.CscPlatform)",
+                "/define:$($v.Define)",
+                '/codepage:65001',
+                '/optimize+',
+                '/reference:System.dll',
+                '/reference:System.Drawing.dll',
+                '/reference:System.Windows.Forms.dll',
+                '/reference:System.IO.Compression.dll',
+                '/reference:System.IO.Compression.FileSystem.dll',
+                "/resource:$zipPath,FormulaEditor.payload.zip",
+                "/out:$exePath"
+            )
+            if (Test-Path -LiteralPath $iconPath) {
+                $cscArgs += "/win32icon:$iconPath"
+            }
+            $cscArgs += $installerSrc
+            $cscArgs += $asmInfoPath
+            & $csc @cscArgs
+            if ($LASTEXITCODE -ne 0) { throw "Failed to compile $exeName" }
+            $exeSha = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines.Add("$exeSha  $exeName")
+
+            $zipUrl = "https://github.com/$RepoSlug/releases/download/$tag/$zipName"
+            $exeUrl = "https://github.com/$RepoSlug/releases/download/$tag/$exeName"
+            $platformsMap[$v.PlatformKey] = [ordered]@{
+                url             = $zipUrl
+                sha256          = $zipSha
+                installerUrl    = $exeUrl
+                installerSha256 = $exeSha
+            }
+        } finally {
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
 
-    if (Test-Path -LiteralPath $asmInfoPath) { Remove-Item -LiteralPath $asmInfoPath -Force -ErrorAction SilentlyContinue }
-
-    # Default fallback points to x64 portable bundle
     $defaultEntry = $platformsMap['windows-x86_64']
     $platformsMap['windows-portable'] = [ordered]@{
         url    = $defaultEntry.url
@@ -158,7 +185,7 @@ try {
     [IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
 
     if (-not $ReleaseNotes) {
-        $ReleaseNotes = "Formula Editor $tag - Windows x64 & ARM64 Setup installers and portable auto-update bundles."
+        $ReleaseNotes = "Formula Editor $tag (Pure Rust) - Native Windows x64 & ARM64 Setup installers and portable auto-update bundles with zero Python dependency."
     }
     $manifest = [ordered]@{
         version   = $version
@@ -172,10 +199,10 @@ try {
     $latestPath = Join-Path $outDir 'latest.json'
     [IO.File]::WriteAllText($latestPath, ($manifest | ConvertTo-Json -Depth 6), $utf8NoBom)
 
-    Write-Host "[OK] Built Windows x64 & ARM64 release artifacts in $outDir" -ForegroundColor Green
+    Write-Host "[OK] Built native Rust Windows x64 & ARM64 release artifacts in $outDir" -ForegroundColor Green
     foreach ($line in $sumLines) { Write-Host "  - $line" }
     Write-Host "  - latest.json"
     Write-Host "  - SHA256SUMS-$version.txt"
 } finally {
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $asmInfoPath) { Remove-Item -LiteralPath $asmInfoPath -Force -ErrorAction SilentlyContinue }
 }

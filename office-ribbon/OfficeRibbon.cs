@@ -16,7 +16,7 @@ using Word = Microsoft.Office.Interop.Word;
 using Ppt = Microsoft.Office.Interop.PowerPoint;
 
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
 
 namespace FormulaEditor {
     [ComVisible(true), Guid("75611092-BD0A-4FC4-B98E-070FB9DCEB87"),
@@ -77,6 +77,23 @@ namespace FormulaEditor {
             }
         }
 
+        internal static string EditorExe(string root) {
+            return Path.Combine(root, "formula-editor.exe");
+        }
+
+        internal static EditorStyle ReadDefaultStyle(string root) {
+            string[] candidates = {
+                Path.Combine(root, "assets", "default_style.json"),
+                Path.Combine(root, "default_style.json"),
+            };
+            foreach (string p in candidates) {
+                if (File.Exists(p)) {
+                    try { return EditorStyle.Read(p); } catch { }
+                }
+            }
+            return new EditorStyle { font = "Times New Roman", fontSize = 12f };
+        }
+
         [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hwnd, bool enable);
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -113,7 +130,7 @@ namespace FormulaEditor {
 
         public void OnConnection(object app, ext_ConnectMode mode, object instance, ref Array custom) {
             application = app;
-            var defaults = EditorStyle.Read(Path.Combine(ProjectRoot, "formula_editor", "default_style.json"));
+            var defaults = ReadDefaultStyle(ProjectRoot);
             family = defaults.font;
             pointSize = defaults.fontSize;
             LoadRibbonSettings();
@@ -253,14 +270,16 @@ namespace FormulaEditor {
             } finally { ((Word._Document)donor).Close(Word.WdSaveOptions.wdDoNotSaveChanges); }
         }
 
-        private string RunPythonCli(string arguments, out int exitCode, out string stderr) {
+        private string RunEditorCli(string arguments, out int exitCode, out string stderr) {
             string root = ProjectRoot;
-            var start = new ProcessStartInfo(Path.Combine(root, @".venv\Scripts\python.exe"), arguments) {
+            string exe = EditorExe(root);
+            if (!File.Exists(exe))
+                throw new FileNotFoundException("未找到原生程序 formula-editor.exe，请重新安装 Formula Editor。", exe);
+            var start = new ProcessStartInfo(exe, arguments) {
                 WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             };
-            start.EnvironmentVariables["PYTHONUTF8"] = "1";
             using (var proc = Process.Start(start)) {
                 var o = proc.StandardOutput.ReadToEndAsync();
                 var e = proc.StandardError.ReadToEndAsync();
@@ -276,7 +295,7 @@ namespace FormulaEditor {
             try {
                 Cursor.Current = Cursors.WaitCursor;
                 int code; string err;
-                string stdout = RunPythonCli("-m formula_editor.cli update --check", out code, out err);
+                string stdout = RunEditorCli("update --check", out code, out err);
                 Cursor.Current = previous;
                 if (code != 0) {
                     string msg = err.Trim();
@@ -304,7 +323,7 @@ namespace FormulaEditor {
                     "发现新版本 · Formula Editor", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
                 if (answer != DialogResult.Yes) return;
                 Cursor.Current = Cursors.WaitCursor;
-                string applyOut = RunPythonCli("-m formula_editor.cli update --no-ribbon", out code, out err);
+                string applyOut = RunEditorCli("update --no-ribbon", out code, out err);
                 Cursor.Current = previous;
                 if (code != 0) throw new InvalidOperationException("更新失败：" + err.Trim());
                 var applied = new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string, object>>(applyOut);
@@ -349,13 +368,13 @@ namespace FormulaEditor {
                     deck.SaveCopyAs(snapshot, Ppt.PpSaveAsFileType.ppSaveAsOpenXMLPresentation);
                 }
 
-                var defaults = EditorStyle.Read(Path.Combine(ProjectRoot, "formula_editor", "default_style.json"));
+                var defaults = ReadDefaultStyle(ProjectRoot);
                 string targetFont = family ?? defaults.font ?? "Times New Roman";
                 float targetSize = (pointSize ?? defaults.fontSize ?? 12f);
 
                 int code; string stderr;
-                string stdout = RunPythonCli(
-                    "-m formula_editor.cli diagnose --file \"" + snapshot + "\" --font \"" + targetFont +
+                string stdout = RunEditorCli(
+                    "diagnose --file \"" + snapshot + "\" --font \"" + targetFont +
                     "\" --font-size " + targetSize.ToString(CultureInfo.InvariantCulture),
                     out code, out stderr);
                 Cursor.Current = previous;
@@ -630,16 +649,9 @@ namespace FormulaEditor {
                     if (p.HasExited) return true;
                     startedUtc = p.StartTime.ToUniversalTime();
                 }
-                string[] watched = {
-                    Path.Combine(root, @"formula_editor\ribbon.py"),
-                    Path.Combine(root, @"formula_editor\server.py"),
-                    Path.Combine(root, @"formula_editor\word.py"),
-                    Path.Combine(root, @"formula_editor\static\index.html"),
-                };
-                foreach (string file in watched) {
-                    if (File.Exists(file) && File.GetLastWriteTimeUtc(file) > startedUtc.AddSeconds(1))
-                        return true;
-                }
+                string exe = EditorExe(root);
+                if (File.Exists(exe) && File.GetLastWriteTimeUtc(exe) > startedUtc.AddSeconds(1))
+                    return true;
                 return false;
             } catch { return true; }
         }
@@ -697,14 +709,13 @@ namespace FormulaEditor {
         }
 
         private static void SpawnDaemonProcess(string root) {
-            string pythonw = Path.Combine(root, @".venv\Scripts\pythonw.exe");
-            if (!File.Exists(pythonw)) return;
-            var start = new ProcessStartInfo(pythonw, "-m formula_editor.ribbon --daemon") {
+            string exe = EditorExe(root);
+            if (!File.Exists(exe)) return;
+            var start = new ProcessStartInfo(exe, "ribbon --daemon") {
                 WorkingDirectory = root,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            start.EnvironmentVariables["PYTHONUTF8"] = "1";
             using (Process.Start(start)) { }
         }
 
@@ -845,14 +856,13 @@ namespace FormulaEditor {
                                 try { daemonProcess = Process.GetProcessById(outcome.Pid); } catch { daemonProcess = null; }
                             } else {
                                 // Warm host unavailable: fall back to a dedicated per-command editor window.
-                                var start = new ProcessStartInfo(Path.Combine(root, @".venv\Scripts\pythonw.exe"));
+                                var start = new ProcessStartInfo(EditorExe(root));
                                 start.WorkingDirectory = root;
-                                start.Arguments = "-m formula_editor.ribbon \"" + sessionFolder + "\" " +
+                                start.Arguments = "ribbon \"" + sessionFolder + "\" " +
                                     hostName + " " + modeName + " " + ownerHwnd.ToInt64() +
                                     (string.IsNullOrEmpty(layout) ? "" : " --layout " + layout);
                                 start.UseShellExecute = false;
                                 start.CreateNoWindow = true;
-                                start.EnvironmentVariables["PYTHONUTF8"] = "1";
                                 editor = Process.Start(start);
                             }
                             return;
@@ -1013,7 +1023,7 @@ namespace FormulaEditor {
                 if (apply) {
                     string errorFile = Path.Combine(folder, "error.txt");
                     if (File.Exists(errorFile)) throw new InvalidOperationException(File.ReadAllText(errorFile));
-                    if (editor != null && editor.ExitCode != 0) throw new InvalidOperationException("编辑器启动或运行失败。请检查项目的 Python 环境和 WebView2 Runtime。");
+                    if (editor != null && editor.ExitCode != 0) throw new InvalidOperationException("编辑器启动或运行失败。请确认已安装 Microsoft Edge WebView2 Runtime。");
                     string result = Path.Combine(folder, "result" + suffix);
                     string decision = Path.Combine(folder, "apply.json");
                     if (File.Exists(decision)) commit(result, EditorStyle.Read(decision));

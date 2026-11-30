@@ -36,7 +36,7 @@ namespace FormulaEditor {
         public void BatchFormat(Office.IRibbonControl control) {
             try {
                 if (pendingBatch != null || formattingAll != 0) return;
-                var defaults = EditorStyle.Read(Path.Combine(ProjectRoot, "formula_editor", "default_style.json"));
+                var defaults = ReadDefaultStyle(ProjectRoot);
                 float points = (pointSize ?? defaults.fontSize).Value;
                 int window = DocumentWindowHandle();
                 if (application is Ppt.Application) {
@@ -80,13 +80,15 @@ namespace FormulaEditor {
                 GetRunningObjectTable(0, out batchTable);
                 batchCookie = batchTable.Register(1, this, moniker);
                 batchPresentation = ((Ppt.Application)application).ActivePresentation;
-                var start = new ProcessStartInfo(Path.Combine(ProjectRoot, @".venv\Scripts\python.exe"),
-                    "-m formula_editor.active_edit " + name + " " + window + " " + points.ToString(CultureInfo.InvariantCulture)) {
+                string psCmd = "$o=[Runtime.InteropServices.Marshal]::BindToMoniker('!" + name +
+                    "'); [Console]::Out.Write($o.FormatWindowEquations(" + window + "," +
+                    points.ToString(CultureInfo.InvariantCulture) + "))";
+                var start = new ProcessStartInfo("powershell.exe",
+                    "-NoProfile -NonInteractive -STA -Command \"" + psCmd + "\"") {
                     WorkingDirectory = ProjectRoot, UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
                 };
-                start.EnvironmentVariables["PYTHONUTF8"] = "1";
                 batchClient = Process.Start(start);
                 var output = batchClient.StandardOutput.ReadToEndAsync();
                 var errors = batchClient.StandardError.ReadToEndAsync();
